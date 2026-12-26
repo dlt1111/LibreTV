@@ -1,5 +1,7 @@
 # LibreTV
 
+> **二次开发分支** 在官方 v2.24.5 基础上加入原生 AirPlay、DLNA 和可选的 Surge 虚拟 IP 兼容。开发环境配置好后运行 `pnpm dev:local`。详见[本地开发与同步上游](docs/local-development.md)。
+
 LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基于 Next.js 15（App Router）+ TypeScript + Tailwind CSS，播放内核为 ArtPlayer + hls.js，支持亮暗双主题。
 
 > 🏠 **官网**：[LibreTV 官网](https://libretv.is-an.org/)
@@ -25,20 +27,17 @@ LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基�
 - **首页推荐**：豆瓣（电影/剧集分类浏览）、Bangumi 新番放送表或影视榜单（豆瓣周榜 + 百度热播，经 60s API），设置中切换；均服务端直连 + 缓存，Bangumi/榜单免 key 免配置（`60S_API_BASE` 可指向自部署 60s 实例）
 - **PWA**：可安装到桌面 / 主屏幕，亮暗双主题无首屏闪烁
 
-## 部署
+## 部署本分支
 
-### Docker（推荐）
+先在 `.env.local` 中设置密码及需要的片源，按[开发说明](docs/local-development.md)选择本地启动或 Docker 源码构建。下列命令使用独立项目 `libretv-dev`，只开放本机 8080 端口。
 
 ```bash
-# 在 .env 中设置 PASSWORD
-echo "PASSWORD=your-password" > .env
-
-# 方式一：拉取发布镜像（零构建）
-docker compose pull && docker compose up -d
-
-# 方式二：源码构建
-docker compose up -d --build
+docker compose --env-file .env.local up -d --build
 ```
+
+## 上游原版部署参考
+
+以下发布镜像和预构建包来自官方，不包含本分支的投屏及 Surge 改动。要运行原版，可在独立目录中使用下面的示例。
 
 ### Docker Compose
 
@@ -60,7 +59,7 @@ services:
       # - LIVE_ALLOW_PRIVATE=1              # 自建内网 IPTV 源时开启
 ```
 
-> 其余可选变量见下方[环境变量](#环境变量)表；仓库内的 `docker-compose.yml` 含完整注释版本（含 `build: .` 源码构建分支）。
+> 其余可选变量见下方[环境变量](#环境变量)表。
 
 ```bash
 docker compose pull && docker compose up -d
@@ -232,11 +231,11 @@ PASSWORD=your-password npm start   # 监听 8080
 
 ## 开发
 
+参考[二次开发指南](docs/local-development.md)准备 `.env.local`，安装依赖后在本机启动。
+
 ```bash
-npm install
-PASSWORD=dev-password npm run dev   # http://localhost:8080
-npm test                            # 核心库单元测试（cms-parser / m3u8 / ssrf）
-npm run typecheck
+pnpm install --frozen-lockfile
+pnpm dev:local
 ```
 
 测试范围、发布流程与文档结构见 [开发文档](https://libretv.is-an.org/wiki/Development.html)。

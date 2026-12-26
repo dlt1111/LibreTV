@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LookupAddress } from 'node:dns';
-import { BlockList } from 'node:net';
+import { BlockList, isIPv4 } from 'node:net';
 import { lookup as callbackLookup } from 'node:dns';
 import dns from 'node:dns/promises';
 import { Agent, buildConnector, fetch as undiciFetch, ProxyAgent } from 'undici';
@@ -89,6 +89,26 @@ export function isValidProxyUrl(urlString: string): boolean {
   }
 }
 
+// https://manual.nssurge.com/dns/advanced.html
+// 仅匹配 Surge 给域名分配的 IPv4 池，排除 VIF、DNS 响应器与拒绝策略地址。
+const SURGE_FAKE_IPV4 = new BlockList();
+SURGE_FAKE_IPV4.addRange('198.18.1.1', '198.19.255.254', 'ipv4');
+
+/** 请求前与建连时共用。只有 DNS 答案可以例外，URL 字面量始终沿用原规则。 */
+function isBlockedAnswer(hostname: string, address: string): boolean {
+  if (!isPrivateIP(address)) return false;
+  const rules = process.env.SURGE_FAKE_IP_HOSTS;
+  if (!rules || !isIPv4(address) || !SURGE_FAKE_IPV4.check(address, 'ipv4')) return true;
+
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  // 默认精确匹配。以点开头才包含子域，拒绝单标签、星号和 IP 规则。
+  return !rules.toLowerCase().split(/[,\s]+/).some((rule) => {
+    const name = rule.replace(/^\./, '');
+    if (!/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(name)) return false;
+    return host === name || (rule.startsWith('.') && host.endsWith(rule));
+  });
+}
+
 /** DNS 解析后校验目标主机名是否解析到内网/保留地址 */
 export async function isBlockedByDNS(urlString: string): Promise<boolean> {
   try {
@@ -97,7 +117,7 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
       return isPrivateIP(hostname);
     }
     const result = await dns.lookup(hostname, { all: true });
-    return result.some((r) => isPrivateIP(r.address));
+    return result.some((r) => isBlockedAnswer(hostname, r.address));
   } catch {
     return false; // 解析失败不阻断，交给后续请求处理
   }
@@ -161,7 +181,7 @@ const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
  * 1. 独立 Dispatcher：避免复用全局或其他作用域的连接池，杜绝通过已有的 keep-alive socket 绕过连接层校验；
  * 2. 连接前检查：拦截目标为字面量私网 IP 及黑名单主机名（如 127.0.0.1、localhost）；
  * 3. 连接时 DNS 校验：通过 safeLookup（使用标准 callback 签名的 node:dns 接口）解析域名，
- *    只要解析结果包含任何私网/保留 IP，立即抛出 ERR_SSRF_BLOCKED 中断连接，杜绝 DNS Rebinding TOCTOU 绕过；
+ *    只要解析结果包含未获允许的私网/保留 IP，立即抛出 ERR_SSRF_BLOCKED 中断连接，杜绝 DNS Rebinding TOCTOU 绕过；
  * 4. 禁用连接保活：使用完毕即释放连接，不留复用窗口。
  */
 export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent {
@@ -188,7 +208,7 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
       }
       if (!allowPrivate) {
         for (const item of list) {
-          if (isPrivateIP(item.address)) {
+          if (isBlockedAnswer(cleanHost, item.address)) {
             const blockErr = Object.assign(new Error(`目标地址解析到私有/保留网络 (${item.address})`), {
               code: 'ERR_SSRF_BLOCKED',
             });
