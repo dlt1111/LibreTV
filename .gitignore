@@ -12,3 +12,6 @@ vitest-results.json
 .zcode/
 .codebuddy/
 generated-images/
+
+# 本机电视设备记录
+dlna-cache/

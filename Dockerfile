@@ -26,6 +26,7 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
+RUN mkdir -p /app/dlna-cache && chown nextjs:nodejs /app/dlna-cache
 USER nextjs
 
 EXPOSE 8080

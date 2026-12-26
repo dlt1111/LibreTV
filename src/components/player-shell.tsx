@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
+import { airPlayControls, prepareAirPlay, type AirPlaySession } from './native-airplay';
+import { dlnaButton, DlnaPanel, type DlnaHandle } from './dlna-panel';
 import Hls, { type HlsConfig } from 'hls.js';
 
 import { PlaybackRecovery, describeHlsError } from '@/lib/playback-recovery';
@@ -143,6 +145,9 @@ export function PlayerShell({
   const artRef = useRef<any>(null);
   const hlsRef = useRef<Hls | null>(null);
   const volumeBoostRef = useRef<VolumeBoostHandle | null>(null);
+  const dlna = useRef<DlnaHandle>(null);
+  const prepared = useRef<AirPlaySession | null>(null);
+  const native = useRef<AirPlaySession | null>(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
@@ -365,9 +370,10 @@ export function PlayerShell({
   const attachRestoreListeners = (video: HTMLVideoElement, mediaUrl: string): (() => void) => {
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
+    let disposed = false;
     let restoreInFlight = false;
     const restoreAndStart = async () => {
-      if (restoredRef.current || restoreInFlight) return;
+      if (disposed || native.current || restoredRef.current || restoreInFlight) return;
 
       // MANIFEST_PARSED 早于 loadedmetadata 的 HLS 源很常见；没有有效时长时
       // 先不消费 restoredRef，等 loadedmetadata/durationchange 后再重试。
@@ -379,6 +385,7 @@ export function PlayerShell({
         // 同集重建（广告过滤开关）时用当前播放头，不用 DB/URL 里的旧位置
         const override = restoreOverrideRef.current;
         const saved = override ?? (await propsRef.current.getRestorePosition?.()) ?? 0;
+        if (disposed || native.current) return;
         if (override !== null) restoreOverrideRef.current = null;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
@@ -403,6 +410,7 @@ export function PlayerShell({
     const onRestoreEvent = () => { void restoreAndStart(); };
     restoreEvents.forEach((event) => video.addEventListener(event, onRestoreEvent));
     restoreCleanupRef.current = () => {
+      disposed = true;
       restoreEvents.forEach((event) => video.removeEventListener(event, onRestoreEvent));
     };
     return () => { void restoreAndStart(); };
@@ -429,8 +437,64 @@ export function PlayerShell({
       return;
     }
 
-    const hls = new Hls(buildHlsConfig());
+    // WebKit needs a native HLS alternative to the local MediaSource for AirPlay.
+    // Keep the directly playable episode URL even when the phone uses /api/proxy.
+    const original = mediaUrl.startsWith('/api/proxy?')
+      ? new URL(mediaUrl, location.origin).searchParams.get('url') : mediaUrl;
+    const airplay = original && /^https?:\/\//i.test(original) &&
+      typeof window !== 'undefined' && 'ManagedMediaSource' in window &&
+      'webkitShowPlaybackTargetPicker' in video &&
+      video.canPlayType('application/vnd.apple.mpegurl') ? original : '';
+    const hls = new Hls({ ...buildHlsConfig(), preferManagedMediaSource: !!airplay });
     hlsRef.current = hls;
+    if (airplay) {
+      const alternate = document.createElement('source');
+      alternate.type = 'application/x-mpegURL';
+      alternate.src = airplay;
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        if (!video.querySelector('source[src^="blob:"]')) return;
+        video.appendChild(alternate);
+        video.disableRemotePlayback = false;
+      });
+
+      // A wireless handoff closes the local MediaSource. Let Safari retain the
+      // video element instead of having hls.js attempt to repair that closure.
+      let localBlob = '';
+      const releaseBlob = () => {
+        if (localBlob) URL.revokeObjectURL(localBlob);
+        localBlob = '';
+      };
+      const wireless = () => !!(video as HTMLVideoElement & {
+        webkitCurrentPlaybackTargetIsWireless?: boolean;
+      }).webkitCurrentPlaybackTargetIsWireless;
+      const onRoute = () => {
+        if (native.current) return;
+        if (wireless()) {
+          if (hls.media !== video || !alternate.isConnected) return;
+          localBlob = video.querySelector<HTMLSourceElement>('source[src^="blob:"]')?.src || '';
+          hls.stopLoad();
+          hls.transferMedia();
+        } else if (localBlob && !hls.media) {
+          const time = video.currentTime;
+          const resume = !video.paused && !video.ended;
+          releaseBlob();
+          hls.attachMedia(video);
+          hls.startLoad(time);
+          if (resume) video.play().catch(() => {});
+        }
+      };
+      const routeEvent = 'webkitcurrentplaybacktargetiswirelesschanged';
+      video.addEventListener(routeEvent, onRoute);
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.details === Hls.ErrorDetails.MEDIA_SOURCE_REQUIRES_RESET && wireless()) onRoute();
+      });
+      hls.once(Hls.Events.DESTROYING, () => {
+        video.removeEventListener(routeEvent, onRoute);
+        alternate.remove();
+        releaseBlob();
+      });
+    }
+
     hls.loadSource(mediaUrl);
     hls.attachMedia(video);
 
@@ -458,7 +522,7 @@ export function PlayerShell({
     });
 
     hls.on(Hls.Events.ERROR, (_evt, data) => {
-      if (!data.fatal) return;
+      if (!data.fatal || native.current) return;
       const recovery = recoveryRef.current;
       if (!recovery) return;
       const decision = recovery.onFatal(data.type, data.details);
@@ -506,6 +570,9 @@ export function PlayerShell({
   /** 换集：重置每集状态并切换到新 HLS 源（不重建 ArtPlayer）。 */
   const loadEpisode = (targetUrl: string, restorePosition?: number) => {
     if (!targetUrl) return;
+    prepared.current?.dispose();
+    prepared.current = null;
+    native.current = null;
     // 未传覆盖值即清掉上一次的临时位置，避免跨集误用
     restoreOverrideRef.current = typeof restorePosition === 'number' && Number.isFinite(restorePosition)
       ? restorePosition
@@ -555,6 +622,11 @@ export function PlayerShell({
 
     let lastSave = 0;
 
+    const openAirPlay = () => {
+      if (!prepared.current) return showHint('当前地址无法原生投屏，请尝试 DLNA 或换源');
+      prepared.current.start();
+    };
+
     const art = new Artplayer({
       container: containerRef.current,
       url: initialUrl,
@@ -585,6 +657,8 @@ export function PlayerShell({
       moreVideoAttr: { crossOrigin: 'anonymous', playsInline: true },
       // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
       controls: [
+        dlnaButton(() => dlna.current?.open()),
+        ...airPlayControls(openAirPlay),
         {
           name: 'prev-episode',
           index: 11,
@@ -665,29 +739,29 @@ export function PlayerShell({
     // 播放页「记录当前」需要精确时间：不能依赖 5s 节流的 onTimeUpdate
     propsRef.current.onPlayerApi?.({
       getCurrentTime: () => {
-        const current = artRef.current?.currentTime;
+        const current = native.current?.video.currentTime ?? artRef.current?.currentTime;
         return typeof current === 'number' && Number.isFinite(current) ? current : 0;
       },
       getDuration: () => {
-        const duration = artRef.current?.duration;
+        const duration = native.current?.video.duration ?? artRef.current?.duration;
         return typeof duration === 'number' && Number.isFinite(duration) ? duration : 0;
       },
       seek: (seconds) => {
         if (!Number.isFinite(seconds) || seconds < 0) return;
         try {
-          artRef.current.currentTime = seconds;
+          (native.current?.video ?? artRef.current).currentTime = seconds;
         } catch {
           /* 忽略 */
         }
       },
       pause: () => {
         try {
-          artRef.current?.pause();
+          (native.current?.video ?? artRef.current)?.pause();
         } catch {
           /* 忽略 */
         }
       },
-      isPaused: () => artRef.current?.video?.paused ?? true,
+      isPaused: () => native.current?.video.paused ?? artRef.current?.video?.paused ?? true,
     });
 
     /**
@@ -714,6 +788,9 @@ export function PlayerShell({
       } catch { /* 忽略 */ }
     });
 
+    art.on('video:play', () => {
+      if (native.current) art.video.pause();
+    });
     art.on('video:playing', () => {
       playbackStartedRef.current = true;
       setShowPoster(false);
@@ -723,6 +800,7 @@ export function PlayerShell({
       reportVideoHeight();
     });
     art.on('video:error', () => {
+      if (native.current) return;
       mediaHealthyRef.current = false;
       // 起播阶段的 video 元素级错误（MSE/解码偶发失败）：重建一次播放链路自愈，
       // 而不是直接钉死错误遮罩——重建后视频轨重新 append，黑屏有声即可解除
@@ -735,6 +813,7 @@ export function PlayerShell({
       setError('视频播放失败，请尝试其他视频源');
     });
     art.on('video:timeupdate', () => {
+      if (native.current) return;
       const now = Date.now();
       if (now - lastSave > 5000) {
         lastSave = now;
@@ -797,6 +876,7 @@ export function PlayerShell({
       updateSkipPrompt(prompt);
     });
     art.on('video:seeked', () => {
+      if (native.current) return;
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
       // seek 是用户主动行为：拉平采样基准，避免下一拍被误判为「连续越过片尾」。
       // 暂停中 seek 不会触发 timeupdate，这里也同步刷新按钮的显隐。
@@ -809,6 +889,7 @@ export function PlayerShell({
       updateSkipPrompt(prompt);
     });
     art.on('video:pause', () => {
+      if (native.current) return;
       // 跳过片尾会主动 pause：此时已按「看完」处理，不能再把片尾位置写回进度
       if (!endedRef.current) propsRef.current.onPause?.(art.currentTime, art.duration);
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
@@ -824,6 +905,7 @@ export function PlayerShell({
       getVideoPrefetcher().setThrottled(false);
     });
     art.on('video:ended', () => {
+      if (native.current) return;
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded
       if (endedRef.current) return;
       endedRef.current = true;
@@ -833,6 +915,7 @@ export function PlayerShell({
 
     // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
     const shortcuts = (e: KeyboardEvent) => {
+      if (native.current) return;
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;
@@ -970,6 +1053,7 @@ export function PlayerShell({
     // 卸载与页面隐藏时保存进度
     const saveOnHide = () => {
       if (document.visibilityState === 'hidden' && !endedRef.current) {
+        if (native.current) return native.current.save();
         propsRef.current.onPause?.(art.currentTime, art.duration);
       }
     };
@@ -978,7 +1062,11 @@ export function PlayerShell({
     return () => {
       // 卸载前刷一次最终进度，避免丢失最后几秒。
       // 已自然播完的集数不回写，避免覆盖 onEnded 里清除的「已看完」记录
-      if (!endedRef.current) {
+      prepared.current?.dispose();
+      prepared.current = null;
+      if (native.current) {
+        native.current = null;
+      } else if (!endedRef.current) {
         try {
           propsRef.current.onPause?.(art.currentTime, art.duration);
         } catch { /* 忽略 */ }
@@ -1098,8 +1186,50 @@ export function PlayerShell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adFilter]);
 
+  // Keep the native video separate from the MMS player. Prepare only the current
+  // episode, without playing it, seeking it or making it the progress owner.
+  useEffect(() => {
+    const player = artRef.current;
+    if (!player || !url) return;
+    const ready = prepareAirPlay({
+      host: player.template.$player,
+      local: player.video,
+      url,
+      hint: showHint,
+      save: propsRef.current.onPause,
+      begin: (session) => {
+        native.current = session;
+        updateSkipPrompt(null);
+        hlsRef.current?.pauseBuffering();
+        getVideoPrefetcher().stop();
+      },
+      back: (position, resume, ended) => {
+        native.current = null;
+        hlsRef.current?.resumeBuffering();
+        lastSampleRef.current = position;
+        if (ended) {
+          endedRef.current = true;
+          propsRef.current.onEnded?.();
+        } else {
+          player.currentTime = position;
+          if (resume) player.video.play().catch(() => showHint('请点播放继续'));
+        }
+      },
+    });
+    prepared.current = ready;
+    return () => {
+      ready?.dispose();
+      if (prepared.current === ready) prepared.current = null;
+      if (ready && native.current === ready) {
+        native.current = null;
+        hlsRef.current?.resumeBuffering();
+      }
+    };
+  }, [url, episodeKey, adFilter]);
+
   return (
     <div className="relative w-full h-full">
+      <DlnaPanel ref={dlna} url={url} title={title} video={() => artRef.current?.video ?? null} />
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
       {showPoster && !error && (
         <div

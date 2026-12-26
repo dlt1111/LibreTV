@@ -218,3 +218,50 @@ body {
     min-width: 40px !important;
   }
 }
+
+/* Keep the cast button and fullscreen controls within the VOD bar on phones. */
+@media (max-width: 640px) {
+  .art-video-player:has(.art-control-dlna) .art-control {
+    width: clamp(30px, 9vw, 38px) !important;
+    min-width: 0 !important;
+  }
+  .art-video-player:has(.art-control-dlna) .art-control-time {
+    width: auto !important;
+    white-space: nowrap;
+  }
+}
+
+/* Keep the native video in the same viewport. Reveal it only when its first
+   frame or wireless route is ready. The standby video cannot intercept taps. */
+.art-video-player [data-native-airplay] {
+  z-index: 200;
+  background: black;
+}
+.art-video-player [data-native-airplay="standby"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.art-video-player [data-native-airplay="selecting"] {
+  background: transparent;
+}
+.art-video-player [data-native-airplay="selecting"] video {
+  opacity: 0;
+  pointer-events: none;
+}
+.art-control-native-airplay button[aria-pressed="true"] {
+  color: #60a5fa;
+}
+@media (max-width: 640px) {
+  .art-video-player:has(.art-control-native-airplay) .art-control:not(.art-control-time) {
+    width: clamp(26px, 8vw, 38px) !important;
+    flex-shrink: 0;
+  }
+}
+@media (max-width: 374px) {
+  .art-video-player:has(.art-control-native-airplay) .art-control-time {
+    font-size: 10px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    letter-spacing: -0.35px;
+  }
+}
