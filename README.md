@@ -1,6 +1,6 @@
 # LibreTV
 
-> **二次开发分支** 在官方 v2.24.5 基础上加入原生 AirPlay、DLNA 和可选的 Surge 虚拟 IP 兼容。开发环境配置好后运行 `pnpm dev:local`。详见[本地开发与同步上游](docs/local-development.md)。
+> **二次开发分支** 在官方 v2.24.5 基础上加入原生 AirPlay、DLNA、首次设置向导和可选的虚拟 IP 兼容。详见[本地开发与同步上游](docs/local-development.md)。
 
 LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基于 Next.js 15（App Router）+ TypeScript + Tailwind CSS，播放内核为 ArtPlayer + hls.js，支持亮暗双主题。
 
@@ -29,15 +29,18 @@ LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基�
 
 ## 部署本分支
 
-先在 `.env.local` 中设置密码及需要的片源，按[开发说明](docs/local-development.md)选择本地启动或 Docker 源码构建。下列命令使用独立项目 `libretv-dev`，只开放本机 8080 端口。
+在项目目录执行以下命令，打开 [本机 8080](http://127.0.0.1:8080)，按页面指引设置密码、导入片源并选择网络模式。已设置 `PASSWORD` 的实例只需运行第一条命令。
 
 ```bash
-docker compose --env-file .env.local up -d --build
+docker compose up -d --build
+docker compose exec libretv node scripts/setup-code.mjs
 ```
+
+默认从源码构建并仅监听本机。正式部署使用独立的 [compose.prod.yml](compose.prod.yml)，详见[首次设置、已有实例升级和网络选项](docs/local-development.md)。
 
 ## 上游原版部署参考
 
-以下发布镜像和预构建包来自官方，不包含本分支的投屏及 Surge 改动。要运行原版，可在独立目录中使用下面的示例。
+以下发布镜像和预构建包来自官方，不包含本分支的投屏、首次设置和网络改动。要运行原版，可在独立目录中使用下面的示例。
 
 ### Docker Compose
 
@@ -231,7 +234,7 @@ PASSWORD=your-password npm start   # 监听 8080
 
 ## 开发
 
-参考[二次开发指南](docs/local-development.md)准备 `.env.local`，安装依赖后在本机启动。
+参考[二次开发指南](docs/local-development.md)安装依赖并在本机启动。
 
 ```bash
 pnpm install --frozen-lockfile

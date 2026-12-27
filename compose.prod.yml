@@ -1,0 +1,24 @@
+# 仅运行预构建镜像。默认使用本地构建的固定版本，可通过 LIBRETV_IMAGE 指定其他镜像。
+name: libretv-prod
+services:
+  libretv:
+    image: ${LIBRETV_IMAGE:-libretv-local:2.24.5-r1}
+    pull_policy: missing
+    restart: unless-stopped
+    ports:
+      - "${LIBRETV_BIND:-127.0.0.1}:${LIBRETV_PORT:-8899}:8080"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - instance-data:/app/.libretv
+      - dlna-cache:/app/dlna-cache
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  instance-data:
+  dlna-cache:

@@ -1,37 +1,74 @@
-# LibreTV 本地二次开发
+# LibreTV 二次开发与部署
 
-当前分支 `dev/airplay-surge` 从 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5) 开始。播放器迁自本地 2.24.1 投屏版 `d5bc1dcc47`。应用版本号沿用上游，具体改动可用 `git log --oneline main..HEAD` 查看。
+基于 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5)。应用版本号沿用上游，`2.24.5-r1` 标识本次本地镜像构建。此分支不附带个人密码、片源或域名列表。
 
-## 在 Mac 上开发
+## 从源码启动
 
-推荐 Node.js 24 和 pnpm。已配置的机器直接运行 `pnpm dev:local`。首次从代码创建环境时，先安装依赖和配置登录密码。
+在项目根目录使用支持可选 `env_file` 的 Docker Compose（2.24 或更高版本）。运行以下命令后打开 [本机 8080](http://127.0.0.1:8080)。
 
 ```bash
-pnpm install --frozen-lockfile
-test -f .env.local || (umask 077 && cp .env.example .env.local)
+docker compose up -d --build
+docker compose exec libretv node scripts/setup-code.mjs
 ```
 
-编辑 `.env.local`，替换示例密码。运行 `pnpm dev:local` 后打开 [本地站点](http://127.0.0.1:8080)。此命令只监听本机，修改源文件会自动刷新。手机无法通过这个地址访问 Mac。调整环境变量后重新启动开发服务。
+已有 `PASSWORD` 时只运行第一条。新实例可在网页输入一次性初始化码，设置至少 12 个字符的密码。初始化码 15 分钟内有效，重新生成即替换旧码。完成后无法再用此命令修改密码。通过反向代理部署时请保留原始 Host 和端口，在 HTTPS 或可信网络中完成设置。
 
-- `PASSWORD` 控制登录，`PROXY_SECRET` 可为开发实例单独设置会话密钥。
-- `DEFAULT_SOURCES` 是片源 JSON 数组，外层用单引号包裹。浏览器设置和观看记录按站点分别保存。
-- `DLNA_ENABLED=0` 可关闭服务端投屏接口。电视记录保存在项目下的 `dlna-cache/`，仅在保存时创建。容器内对应 `/app/dlna-cache`。
-- Git 和 Docker 构建都忽略 `.env.local`、`dlna-cache/`。请勿将密码、完整片源链接或真实电视记录写进代码和示例。
+- 可以填写单个片源，或粘贴、选择 `DEFAULT_SOURCES` 格式的 JSON 数组。支持 `name`、`url` 以及可选的 `detail` 和布尔值 `isAdult`。最多 200 条，单次配置请求不超过 64 KB。只导入有权使用的来源。
+- 片源可跳过，日后在浏览器设置中添加。向导导入的片源供所有登录设备使用，浏览器里自行添加的片源和观看历史按站点保存在各设备。
+- 普通网络保持默认即可。只有确认 DNS 和出站连接由同一套可信代理接管时才需要启用虚拟 IP 兼容。
 
-## Surge 虚拟 IP
+```json
+[{"name":"示例","url":"https://example.com/api.php/provide/vod"}]
+```
 
-[Surge 的 DNS 应答器](https://manual.nssurge.com/dns/advanced.html) 会向应用返回虚拟地址。连接建立时 Surge 再根据域名分流。因此即使最终策略是直连，LibreTV 仍可能先收到保留地址。
+## 开发和正式部署
 
-仅在确认由 Surge 接管 DNS 和出站流量的可信环境中，给 `.env.local` 添加需要的域名。以下仅展示语法。
+| 用途 | 入口 | 端口 | 配置与数据 |
+| --- | --- | --- | --- |
+| 本机热更新 | `pnpm dev:local` | 本机 8080 | Next.js 读取本地环境，数据在 `.libretv/` 和 `dlna-cache/` |
+| Docker 开发 | `docker-compose.yml` | 本机 8080，可设 `LIBRETV_DEV_PORT` | 项目 `libretv-dev`，依次加载可选的 `.env` 和 `.env.local` |
+| 正式部署 | `compose.prod.yml` | 本机 8899，可设 `LIBRETV_BIND` 和 `LIBRETV_PORT` | 项目 `libretv-prod`，只加载部署目录的 `.env`，使用独立的卷 |
+
+### 本机热更新
+
+推荐 Node.js 22 或 24 和 pnpm。运行 `pnpm install --frozen-lockfile` 后执行 `pnpm dev:local`。未设置密码时，在同一目录的另一终端执行 `node scripts/setup-code.mjs`。可用 `.env.local` 覆盖开发配置。环境变量变更后重启开发服务。不要同时在相同端口启动两个实例。
+
+### 正式部署
+
+下面的示例适用于**新实例**。只需在同一台机器构建一次，把正式模板单独放到一个空目录，避免带入开发环境。已有同名目录时请另选空目录。
+
+```bash
+docker build -t libretv-local:2.24.5-r1 .
+mkdir ../libretv-prod && cp compose.prod.yml ../libretv-prod/compose.yaml && cd ../libretv-prod
+docker compose up -d
+docker compose exec libretv node scripts/setup-code.mjs
+```
+
+打开 [本机 8899](http://127.0.0.1:8899)。模板只运行现成镜像，默认指向本机构建的固定版本。需要从自己的镜像仓库拉取时，在正式目录的 `.env` 中将 `LIBRETV_IMAGE` 设为已发布的完整镜像名和标签。局域网使用时将 `LIBRETV_BIND` 设为服务器的局域网地址，仅对可信设备开放。配置变更通过 `docker compose up -d` 生效。
+
+**现有实例升级**时保留原 Compose 项目名、端口、绑定地址、`.env` 和 `dlna-cache` 卷，只替换镜像引用并为 `/app/.libretv` 增加独立的 `instance-data` 卷。切换项目名会使用不同的卷，切换访问地址会影响浏览器读取原有历史。请先备份旧配置和卷，并保留旧镜像标签以便回退。不要用 `down -v` 停止需要保留数据的实例。
+
+## 配置优先级
+
+1. 有非空 `PASSWORD` 时走原登录流程，忽略整个向导实例文件，保留原密码及会话签名逻辑。`PROXY_SECRET` 仍优先用于签名。
+2. 未配置 `PASSWORD` 时，向导将密码的 scrypt 哈希、独立会话密钥、片源和网络选择保存在 `/app/.libretv/instance.json`。请像保护 `.env` 一样保护和备份这个文件。不要把它复制到公开目录或镜像。数据丢失后需要恢复备份或重新初始化。
+3. 非空的 `DEFAULT_SOURCES` 优先于向导中的片源。`[]` 表示显式清空。网络变量也会覆盖向导设置。向导会跳过由环境变量管理的选项。
+4. 设备记录继续使用 `/app/dlna-cache`。`DLNA_ENABLED=0` 可关闭服务端 DLNA 接口。两种 Compose 都会持久化这两个目录。
+
+## 虚拟 IP 兼容
+
+默认关闭。若使用 Surge、Clash、Mihomo 或 sing-box 等工具并收到了虚拟 IPv4，可在向导中开启，或在对应环境文件中同时配置以下变量。示例域名请换成实际可信主机。
 
 ```dotenv
-SURGE_FAKE_IP_HOSTS=api.bgm.tv,lain.bgm.tv,movie.douban.com,.cdn.example.com
+FAKE_IP_ENABLED=true
+FAKE_IP_CIDRS=198.18.0.0/15
+FAKE_IP_ALLOWED_HOSTS=api.example.com,.cdn.example.com
 ```
 
-- 普通名称只匹配该主机。以点开头的条目匹配自身和所有子域。优先添加完整主机名。不要信任多人可创建子域的共享服务。星号无效。
-- 只对上述域名解析出的 IPv4 地址 `198.18.1.1` 至 `198.19.255.254` 例外。请求前和直连建连时使用同一规则，任一解析结果属于其他被拦截网段都会拒绝请求。直接填写虚拟 IP、回环、内网地址和 IPv6 映射地址仍受原规则限制。
-- 新增片源或更换 CDN 后，可在浏览器网络面板查找失败的请求，核对接口、海报、播放和重定向涉及的域名。只把确认可信的域名加入列表。应用无法透过虚拟地址判断 Surge 最终选择的真实目标。
-- 删除变量或留空即恢复上游默认检查。无需改系统 DNS、Surge 规则、OrbStack 网络或开启 `LIVE_ALLOW_PRIVATE`。
+- `FAKE_IP_ENABLED` 仅接受 `true` 或 `1` 开启。完整主机名精确匹配，前导点匹配该域名和子域名。只信任必要的接口、海报或播放域名，避免把共享域名整体列入。星号、IP 和单标签条目无效。
+- 网段可省略，默认 `198.18.0.0/15`，也可指定其中一个或多个对齐的 IPv4 子网。主机和网段列表以逗号或空白分隔。域名为空或规则格式错误时新例外不生效。
+- **无需迁移旧配置**。未设置上述三个新变量时，继续按 `SURGE_FAKE_IP_HOSTS` 的原规则匹配 `198.18.1.1` 至 `198.19.255.254`。任一新变量存在都会接管旧规则，显式 `FAKE_IP_ENABLED=false` 关闭例外。请勿混用。
+- 例外只针对主机名解析得到的虚拟地址。URL 直接填写保留 IP、私网地址或 IPv6 映射地址仍受原检查限制。请求前和直接建连时都检查 DNS 结果，混入其他受限地址时拒绝访问。应用无法从虚拟地址判断代理最终连接的真实目标。无需开启 `LIVE_ALLOW_PRIVATE`。
 
 ## 播放和投屏
 
@@ -50,14 +87,7 @@ pnpm build
 
 开发模式和生产构建共用 `.next/`，构建前先停止开发服务。Vitest 仅在测试进程内配置上游用例的示例域名。兼容性测试位于 `src/lib/ssrf-surge.test.ts`，覆盖默认拒绝、域名边界、混合应答和建连时地址变化。
 
-Docker 开发实例也使用 8080 端口。先停止同端口服务，再在磁盘空间充足时运行以下命令。
-
-```bash
-docker compose --env-file .env.local config --quiet
-docker compose --env-file .env.local up -d --build
-```
-
-需要停止时运行 `docker compose --env-file .env.local down`。Compose 使用项目 `libretv-dev`、本地镜像 `libretv-local:dev` 和独立的设备记录卷。上游发布的镜像不含本分支改动。Dockerfile 使用上游的 `package-lock.json`，本地开发使用 `pnpm-lock.yaml`。更新依赖时要让两份锁文件与 `package.json` 一致。
+Dockerfile 沿用上游的 `package-lock.json`，本地开发使用 `pnpm-lock.yaml`。修改依赖时让两份锁文件与 `package.json` 一致。
 
 ## 同步上游
 
@@ -71,4 +101,4 @@ git switch dev/airplay-surge
 git merge main
 ```
 
-更新后检查播放器的进度恢复逻辑和 `src/lib/ssrf.ts` 的两个 DNS 校验点，再重跑测试。若上游更新了依赖，用 `pnpm import` 从合并后的 npm 锁文件刷新 pnpm 锁文件，再执行 `pnpm install --frozen-lockfile`。上述命令只更新本地分支。
+独立模块位于 `src/lib/portable/`、`src/components/portable/`、`src/app/api/setup/` 和 `scripts/setup-code.mjs`。合并时重点检查 `auth`、`status` 的登录和预置片源读取、`src/lib/ssrf.ts` 的两个 DNS 校验点、播放器和 Dockerfile，再重跑测试。若上游更新了依赖，用 `pnpm import` 从合并后的 npm 锁文件刷新 pnpm 锁文件，再执行 `pnpm install --frozen-lockfile`。上述命令只更新本地分支。
