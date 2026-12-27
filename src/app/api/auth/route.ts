@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
+import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, authenticate, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
 
 export const runtime = 'nodejs';
 
@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: false, error: '请求格式错误' }, { status: 400 });
   }
 
-  if (!checkPassword(password)) {
+  if (!(await authenticate(password))) {
     return NextResponse.json({ success: false, error: '密码错误' }, { status: 401 });
   }
 

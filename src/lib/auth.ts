@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { readInstance, verifyInstancePassword } from './portable/instance';
 
 /**
  * 会话鉴权：httpOnly cookie + HMAC 签名。
@@ -17,11 +18,13 @@ export function getPassword(): string {
 }
 
 export function isPasswordConfigured(): boolean {
-  return getPassword().length > 0;
+  return getPassword().length > 0 || !!readInstance();
 }
 
 function getSecret(): string {
   if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
+  const instance = readInstance();
+  if (instance) return instance.secret;
   return crypto.createHash('sha256').update(getPassword() + ':libretv::session-salt').digest('hex');
 }
 
@@ -38,7 +41,7 @@ export function signSession(): { token: string; expiresAt: number } {
 
 /** 校验会话 token 的签名与有效期 */
 export function verifySession(token: string | undefined | null): boolean {
-  if (!token) return false;
+  if (!token || !isPasswordConfigured()) return false;
   const dot = token.lastIndexOf('.');
   if (dot <= 0) return false;
   const payload = token.slice(0, dot);
@@ -59,6 +62,10 @@ export function checkPassword(input: string): boolean {
   const a = crypto.createHash('sha256').update(input).digest();
   const b = crypto.createHash('sha256').update(password).digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+export async function authenticate(input: string): Promise<boolean> {
+  return getPassword() ? checkPassword(input) : verifyInstancePassword(input);
 }
 
 /** 从请求 Cookie 中解析会话 */

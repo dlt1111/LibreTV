@@ -26,7 +26,9 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
-RUN mkdir -p /app/dlna-cache && chown nextjs:nodejs /app/dlna-cache
+COPY scripts/setup-code.mjs ./scripts/setup-code.mjs
+
+RUN mkdir -p /app/dlna-cache /app/.libretv && chown nextjs:nodejs /app/dlna-cache /app/.libretv
 USER nextjs
 
 EXPOSE 8080

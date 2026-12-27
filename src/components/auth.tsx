@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import dynamic from 'next/dynamic';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
@@ -10,16 +11,16 @@ import { useToast } from './toast';
 /**
  * 认证上下文：
  * - 页面加载时查询 /api/status 判断会话有效性；
- * - 任何 API 返回 401/503 时全局打开登录框（客户端 API 层统一触发，不再散落检查）。
+ * - API 返回 401 时全局打开登录框，未初始化的实例单独展示向导。
  */
 
-type SetupRequired = boolean;
+const SetupWizard = dynamic(() => import('./portable/setup-wizard'));
 
 interface AuthContextValue {
   checked: boolean;
   verified: boolean;
-  /** 服务器未设置 PASSWORD，需要管理员配置 */
-  setupRequired: SetupRequired;
+  /** 实例尚未初始化 */
+  setupRequired: boolean;
   /** /api/status 返回的应用版本（构建时从 package.json 注入） */
   version: string | null;
   openLogin: () => void;
@@ -71,8 +72,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       onUnauthorized((event) => {
-        const setup = (event as CustomEvent).detail === 'setup';
-        setSetupRequired(setup);
+        // 上游暂时不可用也会返回 503。初始化只由 /api/status 的结果触发。
+        if ((event as CustomEvent).detail === 'setup') return;
         setVerified(false);
         setModalOpen(true);
       }),
@@ -97,29 +98,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
     queryClient.invalidateQueries();
     toast('验证成功', 'success');
-    // 预置订阅（DEFAULT_SUBSCRIPTIONS）的首屏同步发生在登录之前，会 401 静默失败，
-    // 这里用缓存中的 /api/status 补跑一次（缓存缺失时回落为一次请求）
+    // 登录后重新查询，初始化导入的片源只在验证通过后下发。
     try {
-      const cached = queryClient.getQueryData<AuthStatusResponse>(STATUS_QUERY_KEY);
-      const status =
-        cached ??
-        (await queryClient.fetchQuery<AuthStatusResponse>({
-          queryKey: STATUS_QUERY_KEY,
-          queryFn: () => api.status(),
-          staleTime: 0,
-        }));
+      const status = await queryClient.fetchQuery<AuthStatusResponse>({
+        queryKey: STATUS_QUERY_KEY,
+        queryFn: () => api.status(),
+        staleTime: 0,
+      });
       if (status) await applyEnvPresets(status, { verified: true });
     } catch {
       // 补拉预置数据失败不影响登录后的正常使用
     }
   }, [toast, queryClient]);
 
+  if (checked && setupRequired) return <SetupWizard />;
+
   return (
     <AuthContext.Provider value={{ checked, verified, setupRequired, version, openLogin, logout }}>
       {children}
       {modalOpen && (
         <LoginModal
-          setupRequired={setupRequired}
           onSuccess={handleLoginSuccess}
           onClose={() => setModalOpen(false)}
         />
@@ -129,11 +127,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 function LoginModal({
-  setupRequired,
   onSuccess,
   onClose,
 }: {
-  setupRequired: boolean;
   onSuccess: () => void;
   onClose: () => void;
 }) {
@@ -182,42 +178,30 @@ function LoginModal({
         className="bg-surface-raised rounded-xl p-6 w-full max-w-sm mx-4 shadow-2xl"
         role="dialog"
         aria-modal="true"
-        aria-label={setupRequired ? '需要配置密码' : '访问验证'}
+        aria-label="访问验证"
       >
-        {setupRequired ? (
-          <>
-            <h2 className="text-lg font-semibold text-content mb-3">需要配置密码</h2>
-            <p className="text-sm text-muted leading-relaxed">
-              为确保安全，必须设置 <code className="text-accent">PASSWORD</code> 环境变量才能使用本服务。
-              请联系管理员在部署配置中添加该变量后重启服务。
-            </p>
-          </>
-        ) : (
-          <>
-            <h2 className="text-lg font-semibold text-content mb-1">访问验证</h2>
-            <p className="text-sm text-muted mb-4">请输入密码继续访问</p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                submit();
-              }}
-            >
-              <input
-                ref={inputRef}
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="input w-full"
-                placeholder="密码"
-                autoComplete="current-password"
-              />
-              {error && <p className="mt-2 text-sm text-danger">{error}</p>}
-              <button type="submit" className="btn-primary w-full mt-4" disabled={loading || !password.trim()}>
-                {loading ? '验证中...' : '进入'}
-              </button>
-            </form>
-          </>
-        )}
+        <h2 className="text-lg font-semibold text-content mb-1">访问验证</h2>
+        <p className="text-sm text-muted mb-4">请输入密码继续访问</p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="input w-full"
+            placeholder="密码"
+            autoComplete="current-password"
+          />
+          {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+          <button type="submit" className="btn-primary w-full mt-4" disabled={loading || !password.trim()}>
+            {loading ? '验证中...' : '进入'}
+          </button>
+        </form>
       </div>
     </div>
   );

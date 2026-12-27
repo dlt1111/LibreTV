@@ -2,7 +2,9 @@ node_modules/
 .next/
 out/
 .env
-.env*.local
+.env.*
+!.env.example
+.libretv/
 *.tsbuildinfo
 vitest-results.json
 *.log
