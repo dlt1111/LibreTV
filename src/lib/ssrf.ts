@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LookupAddress } from 'node:dns';
-import { BlockList, isIPv4 } from 'node:net';
+import { BlockList } from 'node:net';
+import { acceptFakeAnswer } from './portable/fake-ip';
 import { lookup as callbackLookup } from 'node:dns';
 import dns from 'node:dns/promises';
 import { Agent, buildConnector, fetch as undiciFetch, ProxyAgent } from 'undici';
@@ -89,24 +90,8 @@ export function isValidProxyUrl(urlString: string): boolean {
   }
 }
 
-// https://manual.nssurge.com/dns/advanced.html
-// 仅匹配 Surge 给域名分配的 IPv4 池，排除 VIF、DNS 响应器与拒绝策略地址。
-const SURGE_FAKE_IPV4 = new BlockList();
-SURGE_FAKE_IPV4.addRange('198.18.1.1', '198.19.255.254', 'ipv4');
-
-/** 请求前与建连时共用。只有 DNS 答案可以例外，URL 字面量始终沿用原规则。 */
 function isBlockedAnswer(hostname: string, address: string): boolean {
-  if (!isPrivateIP(address)) return false;
-  const rules = process.env.SURGE_FAKE_IP_HOSTS;
-  if (!rules || !isIPv4(address) || !SURGE_FAKE_IPV4.check(address, 'ipv4')) return true;
-
-  const host = hostname.toLowerCase().replace(/\.$/, '');
-  // 默认精确匹配。以点开头才包含子域，拒绝单标签、星号和 IP 规则。
-  return !rules.toLowerCase().split(/[,\s]+/).some((rule) => {
-    const name = rule.replace(/^\./, '');
-    if (!/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(name)) return false;
-    return host === name || (rule.startsWith('.') && host.endsWith(rule));
-  });
+  return isPrivateIP(address) && !acceptFakeAnswer(hostname, address);
 }
 
 /** DNS 解析后校验目标主机名是否解析到内网/保留地址 */

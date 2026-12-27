@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LookupAddress } from 'node:dns';
 import { checkUpstreamAllowed, createSSRFAgent, isPrivateIP } from './ssrf';
 
@@ -40,6 +40,12 @@ afterEach(() => {
 });
 
 describe('Surge 虚拟 IP 兼容', () => {
+  beforeEach(() => {
+    vi.stubEnv('FAKE_IP_ENABLED', undefined);
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', undefined);
+    vi.stubEnv('FAKE_IP_CIDRS', undefined);
+  });
+
   it.each([
     ['', host, false],
     ['*', host, false],
@@ -111,6 +117,52 @@ describe('Surge 虚拟 IP 兼容', () => {
         expect.objectContaining({ code: 'ERR_SSRF_BLOCKED' }),
         ''
       );
+    } finally {
+      await agent.close();
+    }
+  });
+});
+
+describe('可选的通用 Fake IP 兼容', () => {
+  it.each([
+    ['false', host, '198.18.0.0/15', '198.18.1.1', false],
+    ['1', host, undefined, '198.18.0.2', true],
+    ['true', '.example.test', '198.18.0.0/24,198.19.1.1/32', '198.19.1.1', true],
+    ['true', '.example.test', '198.18.0.0/24', '198.19.1.1', false],
+    ['true', 'other.example.test', '198.18.0.0/15', '198.19.1.1', false],
+    ['true', '', '198.18.0.0/15', '198.19.1.1', false],
+    ['true', host + ',*', '198.18.0.0/15', '198.19.1.1', false],
+    ['true', host, '198.18.1.1/16', '198.18.1.1', false],
+    ['true', host, '198.18.0.0/14', '198.18.1.1', false],
+    ['true', host, '198.18.0.0/15,10.0.0.0/8', '198.18.1.1', false],
+    ['true', host, '198.18.0.0/15', '127.0.0.1', false],
+    ['true', host, '198.18.0.0/15', '::ffff:198.19.1.1', false],
+  ] as const)('开关 %s，域名 %s，网段 %s 对 %s 结果为 %s', async (enabled, hosts, cidrs, address, ok) => {
+    vi.stubEnv('SURGE_FAKE_IP_HOSTS', host);
+    vi.stubEnv('FAKE_IP_ENABLED', enabled);
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', hosts);
+    vi.stubEnv('FAKE_IP_CIDRS', cidrs);
+    mocks.resolve.mockResolvedValue(answers(address));
+    expect((await checkUpstreamAllowed(url)).ok).toBe(ok);
+    expect((await checkUpstreamAllowed('https://198.18.1.1/')).ok).toBe(false);
+  });
+
+  it('同样校验建连时切换到白名单网段以外的地址', async () => {
+    vi.stubEnv('FAKE_IP_ENABLED', 'true');
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', host);
+    vi.stubEnv('FAKE_IP_CIDRS', '198.18.0.0/24');
+    mocks.resolve.mockResolvedValue(answers('198.18.0.2'));
+    expect((await checkUpstreamAllowed(url)).ok).toBe(true);
+    mocks.connector.mockReturnValue(() => {});
+    const agent = createSSRFAgent();
+    try {
+      const lookup: Lookup = mocks.connector.mock.calls[0][0].lookup;
+      const done = vi.fn();
+      mocks.lookup.mockImplementation((_name, _opts, cb) =>
+        cb(null, answers('198.18.0.2', '198.19.1.1'))
+      );
+      lookup(host, { all: true }, done);
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ code: 'ERR_SSRF_BLOCKED' }), '');
     } finally {
       await agent.close();
     }
