@@ -39,11 +39,11 @@ afterEach(() => {
   mocks.connector.mockReset();
 });
 
-describe('Surge 虚拟 IP 兼容', () => {
+describe('Fake IP 域名匹配与建连校验', () => {
   beforeEach(() => {
-    vi.stubEnv('FAKE_IP_ENABLED', undefined);
-    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', undefined);
-    vi.stubEnv('FAKE_IP_CIDRS', undefined);
+    vi.stubEnv('FAKE_IP_ENABLED', 'true');
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', host);
+    vi.stubEnv('FAKE_IP_CIDRS', '198.18.1.1/32,198.19.1.0/24,198.19.255.254/32');
   });
 
   it.each([
@@ -58,7 +58,7 @@ describe('Surge 虚拟 IP 兼容', () => {
     ['.example.test', 'badexample.test', false],
     ['.example.test', 'api.example.test.invalid', false],
   ] as const)('配置 %s 对 %s 的放行结果为 %s', async (rules, name, allowed) => {
-    vi.stubEnv('SURGE_FAKE_IP_HOSTS', rules);
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', rules);
     mocks.resolve.mockResolvedValue(answers('198.18.1.1', '198.19.255.254'));
     expect((await checkUpstreamAllowed('https://' + name)).ok).toBe(allowed);
   });
@@ -67,6 +67,7 @@ describe('Surge 虚拟 IP 兼容', () => {
     '198.18.0.2',
     '198.18.0.244',
     '198.18.1.0',
+    '198.19.2.1',
     '198.19.255.255',
     '127.0.0.1',
     '169.254.169.254',
@@ -77,13 +78,11 @@ describe('Surge 虚拟 IP 兼容', () => {
     'fd00:6152::2',
     '::ffff:198.19.1.1',
   ])('混合响应包含 %s 时拦截整个请求', async (blocked) => {
-    vi.stubEnv('SURGE_FAKE_IP_HOSTS', host);
     mocks.resolve.mockResolvedValue(answers('198.19.1.1', blocked));
     expect((await checkUpstreamAllowed(url)).ok).toBe(false);
   });
 
   it('虚拟 IP 字面量及其 IPv6 映射仍然被拒绝', async () => {
-    vi.stubEnv('SURGE_FAKE_IP_HOSTS', host + ',198.19.1.1');
     expect(isPrivateIP('198.19.1.1')).toBe(true);
     for (const ip of ['198.19.1.1', '[::ffff:198.19.1.1]']) {
       expect((await checkUpstreamAllowed('http://' + ip)).ok).toBe(false);
@@ -91,7 +90,6 @@ describe('Surge 虚拟 IP 兼容', () => {
   });
 
   it('建连时再次校验域名和所有新地址', async () => {
-    vi.stubEnv('SURGE_FAKE_IP_HOSTS', host);
     const good = answers('198.19.1.1');
     mocks.resolve.mockResolvedValue(good);
     expect((await checkUpstreamAllowed(url)).ok).toBe(true);
@@ -123,8 +121,28 @@ describe('Surge 虚拟 IP 兼容', () => {
   });
 });
 
-describe('可选的通用 Fake IP 兼容', () => {
+describe('Fake IP 配置优先级与网段边界', () => {
+  it('规则变化后立即更新，禁用或配置错误时不沿用之前的例外', async () => {
+    vi.stubEnv('FAKE_IP_ENABLED', 'true');
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', host);
+    vi.stubEnv('FAKE_IP_CIDRS', '198.18.1.0/24,198.19.0.0/16');
+    mocks.resolve.mockResolvedValue(answers('198.18.1.0', '198.18.1.255', '198.19.255.255'));
+    expect((await checkUpstreamAllowed(url)).ok).toBe(true);
+    vi.stubEnv('FAKE_IP_CIDRS', '198.19.0.0/16');
+    expect((await checkUpstreamAllowed(url)).ok).toBe(false);
+    vi.stubEnv('FAKE_IP_CIDRS', '198.18.0.0/15');
+    expect((await checkUpstreamAllowed(url)).ok).toBe(true);
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', '*');
+    expect((await checkUpstreamAllowed(url)).ok).toBe(false);
+    vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', host);
+    vi.stubEnv('FAKE_IP_ENABLED', undefined);
+    expect((await checkUpstreamAllowed(url)).ok).toBe(false);
+  });
+
+
   it.each([
+    [undefined, host, undefined, '198.18.1.1', false],
+    ['true', undefined, undefined, '198.18.1.1', false],
     ['false', host, '198.18.0.0/15', '198.18.1.1', false],
     ['1', host, undefined, '198.18.0.2', true],
     ['true', '.example.test', '198.18.0.0/24,198.19.1.1/32', '198.19.1.1', true],
@@ -138,7 +156,6 @@ describe('可选的通用 Fake IP 兼容', () => {
     ['true', host, '198.18.0.0/15', '127.0.0.1', false],
     ['true', host, '198.18.0.0/15', '::ffff:198.19.1.1', false],
   ] as const)('开关 %s，域名 %s，网段 %s 对 %s 结果为 %s', async (enabled, hosts, cidrs, address, ok) => {
-    vi.stubEnv('SURGE_FAKE_IP_HOSTS', host);
     vi.stubEnv('FAKE_IP_ENABLED', enabled);
     vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', hosts);
     vi.stubEnv('FAKE_IP_CIDRS', cidrs);

@@ -1,6 +1,6 @@
 # LibreTV 二次开发与部署
 
-基于 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5)。应用版本号沿用上游，`2.24.5-r1` 标识本次本地镜像构建。此分支不附带个人密码、片源或域名列表。
+基于 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5)。应用版本号沿用上游，`2.24.5-r2` 标识本次本地镜像构建。此分支不附带个人密码、片源或域名列表。
 
 ## 从源码启动
 
@@ -38,7 +38,7 @@ docker compose exec libretv node scripts/setup-code.mjs
 下面的示例适用于**新实例**。只需在同一台机器构建一次，把正式模板单独放到一个空目录，避免带入开发环境。已有同名目录时请另选空目录。
 
 ```bash
-docker build -t libretv-local:2.24.5-r1 .
+docker build -t libretv-local:2.24.5-r2 .
 mkdir ../libretv-prod && cp compose.prod.yml ../libretv-prod/compose.yaml && cd ../libretv-prod
 docker compose up -d
 docker compose exec libretv node scripts/setup-code.mjs
@@ -67,7 +67,8 @@ FAKE_IP_ALLOWED_HOSTS=api.example.com,.cdn.example.com
 
 - `FAKE_IP_ENABLED` 仅接受 `true` 或 `1` 开启。完整主机名精确匹配，前导点匹配该域名和子域名。只信任必要的接口、海报或播放域名，避免把共享域名整体列入。星号、IP 和单标签条目无效。
 - 网段可省略，默认 `198.18.0.0/15`，也可指定其中一个或多个对齐的 IPv4 子网。主机和网段列表以逗号或空白分隔。域名为空或规则格式错误时新例外不生效。
-- **无需迁移旧配置**。未设置上述三个新变量时，继续按 `SURGE_FAKE_IP_HOSTS` 的原规则匹配 `198.18.1.1` 至 `198.19.255.254`。任一新变量存在都会接管旧规则，显式 `FAKE_IP_ENABLED=false` 关闭例外。请勿混用。
+- **升级提示**　从 `2.24.5-r2` 起，仅识别上面三个通用网络变量。旧版用户请先将原域名列表复制到 `FAKE_IP_ALLOWED_HOSTS`，将实际允许的地址范围精确拆成 CIDR 列表填入 `FAKE_IP_CIDRS`，再显式启用。省略网段会使用整个默认地址池。
+- 任意一项存在时，以环境变量为准。显式设置 `FAKE_IP_ENABLED=false` 关闭例外。移除全部三项后才读取向导保存的网络设置。
 - 例外只针对主机名解析得到的虚拟地址。URL 直接填写保留 IP、私网地址或 IPv6 映射地址仍受原检查限制。请求前和直接建连时都检查 DNS 结果，混入其他受限地址时拒绝访问。应用无法从虚拟地址判断代理最终连接的真实目标。无需开启 `LIVE_ALLOW_PRIVATE`。
 
 ## 播放和投屏
@@ -85,7 +86,7 @@ pnpm test
 pnpm build
 ```
 
-开发模式和生产构建共用 `.next/`，构建前先停止开发服务。Vitest 仅在测试进程内配置上游用例的示例域名。兼容性测试位于 `src/lib/ssrf-surge.test.ts`，覆盖默认拒绝、域名边界、混合应答和建连时地址变化。
+开发模式和生产构建共用 `.next/`，构建前先停止开发服务。Vitest 仅在测试进程内配置上游用例的示例域名。兼容性测试位于 `src/lib/ssrf-fake-ip.test.ts`，覆盖默认拒绝、域名边界、混合应答和建连时地址变化。
 
 Dockerfile 沿用上游的 `package-lock.json`，本地开发使用 `pnpm-lock.yaml`。修改依赖时让两份锁文件与 `package.json` 一致。
 

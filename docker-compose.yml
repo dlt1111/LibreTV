@@ -88,8 +88,7 @@ services:
     #   - FAKE_IP_CIDRS=198.18.0.0/15
     # 完整域名精确匹配，前导点包含该域及子域名，不支持星号。
     #   - FAKE_IP_ALLOWED_HOSTS=api.example.com,.cdn.example.com
-    # 旧版兼容项，单独使用。以上三项任一存在就会覆盖旧规则，环境变量优先于向导。
-    #   - SURGE_FAKE_IP_HOSTS=api.example.com,.cdn.example.com
+    # 上述任一变量存在时以环境变量为准。要使用向导保存的网络设置，请移除全部三项。
     #
     # 局域网投屏与持久化
     # DLNA 默认开启，设为 0 关闭服务端接口。Safari 原生 AirPlay 不依赖此开关。

@@ -46,7 +46,6 @@ beforeEach(() => {
     'PASSWORD',
     'PROXY_SECRET',
     'DEFAULT_SOURCES',
-    'SURGE_FAKE_IP_HOSTS',
     'FAKE_IP_ALLOWED_HOSTS',
     'FAKE_IP_ENABLED',
     'FAKE_IP_CIDRS',
@@ -89,7 +88,9 @@ it('拒绝跨站、缺少自定义头、伪造、过期或已替换的初始化�
 it('环境变量托管的片源和网络不会被网页覆盖', async () => {
   const code = issueCode();
   vi.stubEnv('DEFAULT_SOURCES', JSON.stringify(sources));
-  vi.stubEnv('SURGE_FAKE_IP_HOSTS', network.hosts);
+  vi.stubEnv('FAKE_IP_ENABLED', 'true');
+  vi.stubEnv('FAKE_IP_ALLOWED_HOSTS', network.hosts);
+  vi.stubEnv('FAKE_IP_CIDRS', network.cidrs);
   const res = await POST(request({ code, checkOnly: true }));
   expect(await res.json()).toEqual({ sourcesManaged: true, networkManaged: true });
   expect((await POST(request({ code, password, sources }))).status).toBe(409);

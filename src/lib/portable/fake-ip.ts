@@ -3,9 +3,6 @@ import { readInstance, type NetworkSettings } from './instance';
 
 const pool = new BlockList();
 pool.addSubnet('198.18.0.0', 15, 'ipv4');
-// 旧配置排除 Surge 的虚拟网关、DNS 和拒绝响应地址。
-const legacyPool = new BlockList();
-legacyPool.addRange('198.18.1.1', '198.19.255.254', 'ipv4');
 
 function split(value: string) {
   return value
@@ -41,27 +38,35 @@ export function parseNetwork({ hosts, cidrs }: NetworkSettings) {
 }
 
 export function networkManaged() {
-  return ['FAKE_IP_ENABLED', 'FAKE_IP_ALLOWED_HOSTS', 'FAKE_IP_CIDRS', 'SURGE_FAKE_IP_HOSTS'].some(
-    (key) => process.env[key] !== undefined
+  return (
+    process.env.FAKE_IP_ENABLED !== undefined ||
+    process.env.FAKE_IP_ALLOWED_HOSTS !== undefined ||
+    process.env.FAKE_IP_CIDRS !== undefined
   );
 }
 
-function policy() {
-  const {
-    FAKE_IP_ENABLED: enabled,
-    FAKE_IP_ALLOWED_HOSTS: hosts,
-    FAKE_IP_CIDRS: cidrs,
-    SURGE_FAKE_IP_HOSTS: legacy,
-  } = process.env;
-  if (enabled !== undefined || hosts !== undefined || cidrs !== undefined) {
-    if (!/^(true|1)$/i.test(enabled?.trim() ?? '')) return;
-    return parseNetwork({ hosts: hosts ?? '', cidrs: cidrs ?? '198.18.0.0/15' });
+// 预检和建连会多次使用同一组规则。只缓存最近一组，配置变化时重新校验。
+let cached: (NetworkSettings & { policy: ReturnType<typeof parseNetwork> }) | undefined;
+
+function compile(settings: NetworkSettings) {
+  const { hosts, cidrs } = settings;
+  if (!cached || cached.hosts !== hosts || cached.cidrs !== cidrs) {
+    cached = { hosts, cidrs, policy: parseNetwork(settings) };
   }
-  if (legacy !== undefined)
-    return { rules: split(legacy).filter(validRule), addresses: legacyPool };
+  return cached.policy;
+}
+
+function policy() {
+  if (networkManaged()) {
+    if (!/^(true|1)$/i.test(process.env.FAKE_IP_ENABLED?.trim() ?? '')) return;
+    return compile({
+      hosts: process.env.FAKE_IP_ALLOWED_HOSTS ?? '',
+      cidrs: process.env.FAKE_IP_CIDRS ?? '198.18.0.0/15',
+    });
+  }
   try {
     const saved = readInstance()?.network;
-    return saved && parseNetwork(saved);
+    return saved && compile(saved);
   } catch {
     // 配置无法读取时不对保留地址应用例外。
     return;
