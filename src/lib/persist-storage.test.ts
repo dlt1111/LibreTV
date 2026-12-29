@@ -69,6 +69,68 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('成人过滤只暂停已勾选的点播源', () => {
+  const a = { name: 'A', url: 'https://a.example/api', isAdult: true };
+  const b = { name: 'B', url: 'https://b.example/api', isAdult: true };
+
+  it('开关往返只恢复原选择，保留期间对普通源的修改和下一轮的手动取消', async () => {
+    const { store } = await openTab();
+    const s = store.getState;
+    s().updateSettings({ yellowFilter: false });
+    s().addCustomApi({ ...a, key: 'a' });
+    s().addCustomApi({ ...b, key: 'b' });
+    s().toggleSourceSelected('b');
+    s().updateSettings({ yellowFilter: true });
+    s().updateSettings({ yellowFilter: true });
+    s().toggleSourceSelected('a');
+    expect(s().selectedKeys).toEqual(['custom_0', 'custom_1']);
+    s().toggleSourceSelected('custom_0');
+    s().updateSettings({ yellowFilter: false });
+    expect(s().selectedKeys).toEqual(['custom_1', 'a']);
+    s().toggleSourceSelected('a');
+    s().updateSettings({ yellowFilter: true });
+    s().updateSettings({ yellowFilter: false });
+    expect(s().selectedKeys).toEqual(['custom_1']);
+  });
+
+  it.each([true, false])('刷新后恢复预置源，预置列表先于关闭过滤到达：%s', async (loadFirst) => {
+    const first = await openTab();
+    const env = [{ ...a, key: 'env_0' }, { ...b, key: 'env_1' }];
+    first.store.getState().setEnvSources(env);
+    first.store.getState().updateSettings({ yellowFilter: false });
+    expect(first.store.getState().selectedKeys).toEqual(['custom_0', 'custom_1']);
+    first.store.getState().toggleSourceSelected('env_0');
+    first.store.getState().updateSettings({ yellowFilter: true });
+    first.unload();
+    expect(disk.get(KEY)).not.toContain(a.url);
+    const { store } = await openTab();
+    store.getState().setEnvSources([]); // 登录前的 /api/status 可能暂时不含片源
+    const reordered = [{ ...b, key: 'env_0' }, { ...a, key: 'env_1' }];
+    if (loadFirst) store.getState().setEnvSources(reordered);
+    expect(store.getState().selectedKeys).toEqual(['custom_0', 'custom_1']);
+    store.getState().updateSettings({ yellowFilter: false });
+    store.getState().setEnvSources(reordered);
+    expect(store.getState().selectedKeys).toEqual(['custom_0', 'custom_1', 'env_1']);
+  });
+
+  it('过滤期间订阅重排、手动源删除后复用编号，不会误选新地址', async () => {
+    const { store } = await openTab();
+    const s = store.getState;
+    const url = 'https://sub.example/list';
+    s().updateSettings({ yellowFilter: false });
+    s().addCustomApi({ ...a, key: 'manual' });
+    s().applySubscriptionSources(url, [b]);
+    s().updateSettings({ yellowFilter: true });
+    s().removeCustomApi('manual');
+    s().addCustomApi({ ...b, key: 'manual' });
+    s().applySubscriptionSources(url, [a, { ...b, url: b.url + '/' }]);
+    expect(s().selectedKeys).toEqual(['custom_0', 'custom_1']);
+    s().updateSettings({ yellowFilter: false });
+    const restored = s().customAPIs.find((source) => source.name === 'B' && source.key.startsWith('sub_'))!;
+    expect(s().selectedKeys).toEqual(['custom_0', 'custom_1', restored.key]);
+  });
+});
+
 describe('多标签配置持久化', () => {
   it('未收到 storage 通知的旧标签更新健康度，不覆盖另一标签新增的源', async () => {
     const a = await openTab();

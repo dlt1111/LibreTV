@@ -1,6 +1,6 @@
 # LibreTV 二次开发与部署
 
-基于 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5)。应用版本号沿用上游，`2.24.5-r2` 标识本次本地镜像构建。此分支不附带个人密码、片源或域名列表。
+基于 [LibreSpark/LibreTV v2.24.5](https://github.com/LibreSpark/LibreTV/releases/tag/v2.24.5)。应用版本号沿用上游，`2.24.5-r3` 标识本次本地镜像构建。此分支不附带个人密码、片源或域名列表。
 
 ## 从源码启动
 
@@ -38,7 +38,7 @@ docker compose exec libretv node scripts/setup-code.mjs
 下面的示例适用于**新实例**。只需在同一台机器构建一次，把正式模板单独放到一个空目录，避免带入开发环境。已有同名目录时请另选空目录。
 
 ```bash
-docker build -t libretv-local:2.24.5-r2 .
+docker build -t libretv-local:2.24.5-r3 .
 mkdir ../libretv-prod && cp compose.prod.yml ../libretv-prod/compose.yaml && cd ../libretv-prod
 docker compose up -d
 docker compose exec libretv node scripts/setup-code.mjs

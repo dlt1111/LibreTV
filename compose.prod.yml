@@ -1,5 +1,5 @@
 # 正式环境 · 使用预构建镜像（Docker Compose 2.24+）
-# 新部署可在源码目录运行 docker build -t libretv-local:2.24.5-r2 .
+# 新部署可在源码目录运行 docker build -t libretv-local:2.24.5-r3 .
 # 把本文件单独复制到部署目录并命名为 compose.yaml，再在该目录运行 docker compose up -d。
 # 打开 http://127.0.0.1:8899。未设置 PASSWORD 时，运行以下命令获取 15 分钟内有效的初始化码。
 # docker compose exec libretv node scripts/setup-code.mjs
@@ -8,9 +8,9 @@ name: libretv-prod
 services:
   libretv:
     # 默认使用本地固定版本。使用仓库镜像时，在 .env 或 shell 设置 LIBRETV_IMAGE 为完整镜像名和标签。
-    # 例如 LIBRETV_IMAGE=registry.example.com/team/libretv:2.24.5-r2
+    # 例如 LIBRETV_IMAGE=registry.example.com/team/libretv:2.24.5-r3
     # 本地缺少指定镜像时才尝试拉取。私有仓库需先登录。
-    image: ${LIBRETV_IMAGE:-libretv-local:2.24.5-r2}
+    image: ${LIBRETV_IMAGE:-libretv-local:2.24.5-r3}
     pull_policy: missing
     # Docker 启动时恢复服务，手动停止后保持停止。需要完全禁用自启可改为 "no"。
     restart: unless-stopped

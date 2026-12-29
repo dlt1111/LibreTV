@@ -154,11 +154,15 @@ export interface LiveProbeEntry {
   timestamp: number;
 }
 
-/** 订阅导入的源 key 前缀：sub_<hash36(url)>，实际 key 为 `${prefix}_${i}`，同步时按前缀整体替换 */
-export function subKeyPrefix(url: string): string {
+function sourceUrlId(url: string): string {
   let h = 5381;
   for (let i = 0; i < url.length; i++) h = ((h << 5) + h + url.charCodeAt(i)) >>> 0;
-  return `sub_${h.toString(36)}`;
+  return h.toString(36);
+}
+
+/** 订阅导入的源 key 前缀：sub_<hash36(url)>，实际 key 为 `${prefix}_${i}`，同步时按前缀整体替换 */
+export function subKeyPrefix(url: string): string {
+  return `sub_${sourceUrlId(url)}`;
 }
 
 /**
@@ -214,6 +218,8 @@ interface AppState extends AppSettings {
   envSources: SourceConfig[];
   /** 已向用户展示过并自动勾选过的预置源 key（持久化：用户取消勾选后不再反复勾上） */
   envKeysSeen: string[];
+  /** 仅记录被成人过滤暂停的选择，不参与搜索、换源或分享。 */
+  pausedAdultSources: string[];
   subscriptions: SourceSubscription[];
   /** —— 直播模块 —— */
   /** 部署者通过 DEFAULT_LIVE_SOURCES 预置的直播源（服务端下发，不持久化） */
@@ -317,6 +323,28 @@ export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSub
   return [...state.liveEnvSources, ...state.liveSubscriptions.map((s) => ({ key: `sub_${s.url}`, name: s.name || s.url, url: s.url, epg: s.epg }))];
 }
 
+/** 预置源和订阅源的序号可能变化，按归属和地址匹配，不把预置地址写入本地设置。 */
+function applyAdultFilter(state: AppState, enabled: boolean, env = state.envSources) {
+  const selected = new Set(state.selectedKeys);
+  const paused = new Set(state.pausedAdultSources);
+  const pending = new Set<string>();
+  for (const source of [...state.customAPIs, ...env]) {
+    if (!source.isAdult) continue;
+    const scope = source.key.replace(/^(env|sub_[a-z0-9]+)_\d+$/, '$1');
+    const id = `${scope}:${sourceUrlId(source.url.replace(/\/+$/, ''))}`;
+    if (enabled) {
+      if (selected.delete(source.key) || paused.has(id)) pending.add(id);
+    } else if (paused.delete(id)) {
+      selected.add(source.key);
+    }
+  }
+  // 刷新后预置源可能尚未加载，登录前还可能先收到空列表，等地址到齐再匹配。
+  if (!env.length) {
+    for (const id of paused) if (id.startsWith('env:')) pending.add(id);
+  }
+  return { selectedKeys: [...selected], pausedAdultSources: [...pending] };
+}
+
 function nextCustomKey(apiList: SourceConfig[]): string {
   let i = 0;
   const used = new Set(apiList.map((a) => a.key));
@@ -337,6 +365,7 @@ export const useAppStore = create<AppState>()(
       customAPIs: [],
       envSources: [],
       envKeysSeen: [],
+      pausedAdultSources: [],
       subscriptions: [],
       liveEnvSources: [],
       liveEnvKeysSeen: [],
@@ -434,10 +463,12 @@ export const useAppStore = create<AppState>()(
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
+        const selection = applyAdultFilter(get(), get().yellowFilter, list);
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          pausedAdultSources: selection.pausedAdultSources,
+          selectedKeys: [...new Set([...selection.selectedKeys, ...toSelect])],
         });
       },
 
@@ -843,23 +874,9 @@ export const useAppStore = create<AppState>()(
         // DEFAULT_RECOMMEND_SOURCE / DEFAULT_IMAGE_MODE 默认值不再覆盖该用户的选择
         const touched = 'recommendSource' in patch;
         const imageTouched = 'imageProxyMode' in patch;
-        // 打开成人内容过滤时，同步取消勾选所有成人源，避免两者并存
-        if (patch.yellowFilter === true) {
-          const adultKeys = new Set(
-            [...get().customAPIs, ...get().envSources]
-              .filter((s) => s.isAdult)
-              .map((s) => s.key)
-          );
-          set({
-            ...patch,
-            ...(touched ? { recommendSourceTouched: true } : null),
-            ...(imageTouched ? { imageProxyModeTouched: true } : null),
-            selectedKeys: get().selectedKeys.filter((k) => !adultKeys.has(k)),
-          });
-          return;
-        }
         set({
           ...patch,
+          ...(patch.yellowFilter !== undefined ? applyAdultFilter(get(), patch.yellowFilter) : null),
           ...(touched ? { recommendSourceTouched: true } : null),
           ...(imageTouched ? { imageProxyModeTouched: true } : null),
         });
@@ -945,6 +962,7 @@ export const useAppStore = create<AppState>()(
       partialize: (s) => ({
         customAPIs: s.customAPIs,
         selectedKeys: s.selectedKeys,
+        pausedAdultSources: s.pausedAdultSources,
         envKeysSeen: s.envKeysSeen,
         subscriptions: s.subscriptions,
         liveEnvKeysSeen: s.liveEnvKeysSeen,
